@@ -1,5 +1,5 @@
 Package: fix-bind-loss-o3-vista
-Version: 0.3.0
+Version: 0.2.0
 Maintainer: Slayerwen
 Description: Fix bind loss for O3 and DJI Air Unit/Vista. Switch modes on Goggles V2 without pressing bind again.
 Architecture: pigeon-glasses-v2
