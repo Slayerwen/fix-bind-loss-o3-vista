@@ -1,0 +1,7 @@
+Package: bind-memory
+Version: 0.1.0
+Maintainer: local build
+Description: Restores the Air Unit/Vista binding on Goggles V2 after O3 mode, and saves named pairing IDs. O3 restore is experimental.
+Architecture: pigeon-glasses-v2
+Depends: dinit
+Conflicts: tweak-fix-bind-loss
