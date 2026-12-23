@@ -1,2 +1,2 @@
 #!/system/bin/sh
-/opt/sbin/dinitctl -u disable bind-memory || true
+/opt/sbin/dinitctl -u disable fix-bind-loss-o3-vista || true
