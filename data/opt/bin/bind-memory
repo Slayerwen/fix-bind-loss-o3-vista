@@ -1,0 +1,162 @@
+#!/system/bin/sh
+# bind-memory - remembers pairing IDs on rooted DJI FPV Goggles V2 (wtfos).
+# The DIY-mode restore is the method from fpv-wtf/wtfos-tweaks (tweak-fix-bind-loss).
+
+ADDR_OWN=0x0B52A000   # the goggles' own ID
+ADDR_A=0x0B52A004     # active pairing ID (0x00000001 = binding lost)
+ADDR_B=0x0B52A00C     # pairing ID of the air side
+STORE=/opt/etc/bind-memory
+
+say() { echo "bind-memory: $*"; }
+die() { say "$*"; exit 1; }
+peek() { busybox devmem "$1" 32; }
+mode() { unrd product_type; }
+
+# Accept only a complete 32-bit value that is not a known "empty" one.
+valid_id() {
+    case "$1" in
+        0x00000000|0x00000001|0xFFFFFFFF) return 1 ;;
+        0x[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]) return 0 ;;
+    esac
+    return 1
+}
+
+check_name() {
+    case "$1" in
+        ""|*[!A-Za-z0-9_-]*) die "use a name with only letters, digits, - and _" ;;
+    esac
+}
+
+# Sets P_MODE, P_A and P_B from a saved profile.
+load_profile() {
+    check_name "$1"
+    [ -f "$STORE/$1.id" ] || die "no saved profile called $1"
+    read -r P_MODE P_A P_B < "$STORE/$1.id"
+    valid_id "$P_A" && valid_id "$P_B" || die "profile $1 is damaged"
+}
+
+write_ids() {
+    valid_id "$1" && valid_id "$2" || die "refusing to write an invalid ID"
+    busybox devmem $ADDR_A 32 "$1"
+    busybox devmem $ADDR_B 32 "$2"
+    modem_info.sh reboot
+}
+
+cmd_boot() {
+    case "$(mode)" in
+        wm150_gls)
+            # Air Unit / Vista adopt the goggles' ID, so one ID fits all of them.
+            [ "$(peek $ADDR_A)" = "0x00000001" ] || return 0
+            own=$(peek $ADDR_OWN)
+            valid_id "$own" || die "own ID not readable, nothing changed"
+            write_ids "$own" "$own"
+            say "Air Unit/Vista binding restored"
+            ;;
+        wm170_gls)
+            # Experimental and off unless chosen with: bind-memory auto NAME
+            [ -f "$STORE/auto" ] || return 0
+            read -r name < "$STORE/auto"
+            load_profile "$name"
+            [ "$P_MODE" = "wm170_gls" ] || die "profile $name is not an O3 profile"
+            [ "$(peek $ADDR_A)" = "$P_A" ] && [ "$(peek $ADDR_B)" = "$P_B" ] && return 0
+            write_ids "$P_A" "$P_B"
+            say "O3 profile $name restored (experimental)"
+            ;;
+    esac
+    return 0
+}
+
+cmd_status() {
+    echo "mode:      $(mode)   (wm150_gls = Air Unit/Vista, wm170_gls = O3)"
+    echo "own ID:    $(peek $ADDR_OWN)"
+    echo "active ID: $(peek $ADDR_A)"
+    echo "air ID:    $(peek $ADDR_B)"
+    if [ -f "$STORE/auto" ]; then
+        echo "O3 auto:   $(cat "$STORE/auto")"
+    else
+        echo "O3 auto:   off"
+    fi
+}
+
+cmd_save() {
+    check_name "$1"
+    a=$(peek $ADDR_A)
+    b=$(peek $ADDR_B)
+    valid_id "$a" && valid_id "$b" || die "no active binding to save, connect the air unit first"
+    mkdir -p "$STORE"
+    echo "$(mode) $a $b" > "$STORE/$1.id"
+    say "saved $1"
+}
+
+cmd_list() {
+    for f in "$STORE"/*.id; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        echo "${n%.id}: $(cat "$f")"
+    done
+}
+
+cmd_use() {
+    load_profile "$1"
+    [ "$P_MODE" = "$(mode)" ] || die "$1 belongs to mode $P_MODE, switch the goggles first"
+    write_ids "$P_A" "$P_B"
+    say "$1 activated"
+}
+
+cmd_forget() {
+    check_name "$1"
+    rm -f "$STORE/$1.id"
+    if [ -f "$STORE/auto" ] && [ "$(cat "$STORE/auto")" = "$1" ]; then
+        rm -f "$STORE/auto"
+    fi
+    say "forgot $1"
+}
+
+cmd_auto() {
+    if [ "$1" = "off" ]; then
+        rm -f "$STORE/auto"
+        say "O3 auto restore is off"
+        return 0
+    fi
+    load_profile "$1"
+    [ "$P_MODE" = "wm170_gls" ] || die "$1 is not an O3 profile"
+    echo "$1" > "$STORE/auto"
+    say "O3 auto restore uses $1 (experimental, may give a black picture)"
+}
+
+# Read-only: records state so that before/after binding can be compared.
+cmd_snapshot() {
+    check_name "$1"
+    mkdir -p "$STORE"
+    out="$STORE/$1.snap"
+    {
+        echo "mode $(mode)"
+        i=0
+        while [ $i -lt 64 ]; do
+            addr=$(busybox printf '0x%08X' $((ADDR_OWN + i * 4)))
+            echo "mem $addr $(peek $addr)"
+            i=$((i + 1))
+        done
+        getprop | busybox sort
+        busybox find /data -xdev -type f -size -2048k -exec busybox md5sum {} \; | busybox sort -k 2
+    } > "$out"
+    say "snapshot written to $out"
+}
+
+cmd_diff() {
+    check_name "$1"
+    check_name "$2"
+    busybox diff "$STORE/$1.snap" "$STORE/$2.snap"
+}
+
+case "$1" in
+    boot|status|list) "cmd_$1" ;;
+    save|use|forget|auto|snapshot) "cmd_$1" "$2" ;;
+    diff) cmd_diff "$2" "$3" ;;
+    *)
+        echo "usage: bind-memory status | list | save NAME | use NAME | forget NAME"
+        echo "       bind-memory auto NAME|off      (O3, experimental)"
+        echo "       bind-memory snapshot NAME | diff NAME1 NAME2"
+        exit 1
+        ;;
+esac
