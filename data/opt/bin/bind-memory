@@ -1,44 +1,74 @@
 #!/system/bin/sh
-# bind-memory - remembers pairing IDs on rooted DJI FPV Goggles V2 (wtfos).
+# bind-memory - keeps bindings across mode switches on rooted DJI FPV Goggles V2 (wtfos).
 # The DIY-mode restore is the method from fpv-wtf/wtfos-tweaks (tweak-fix-bind-loss).
+#
+# In O3 mode the IDs alone give a link but a black picture. A 20 byte key that
+# the goggles replace on a mode switch has to be put back as well.
 
 ADDR_OWN=0x0B52A000   # the goggles' own ID
 ADDR_A=0x0B52A004     # active pairing ID (0x00000001 = binding lost)
+ADDR_C=0x0B52A008     # third pairing value, only used in O3 mode
 ADDR_B=0x0B52A00C     # pairing ID of the air side
+KEY1="0x0B52A030 0x0B52A034 0x0B52A038 0x0B52A03C 0x0B52A040"
+KEY2="0x0B52A09C 0x0B52A0A0 0x0B52A0A4 0x0B52A0A8 0x0B52A0AC"   # second copy
 STORE=/opt/etc/bind-memory
+O3="$STORE/o3"
 
 say() { echo "bind-memory: $*"; }
 die() { say "$*"; exit 1; }
 peek() { busybox devmem "$1" 32; }
+poke() { busybox devmem "$1" 32 "$2"; }
 mode() { unrd product_type; }
 
-# Accept only a complete 32-bit value that is not a known "empty" one.
-valid_id() {
+is_word() {
     case "$1" in
-        0x00000000|0x00000001|0xFFFFFFFF) return 1 ;;
         0x[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]) return 0 ;;
     esac
     return 1
 }
 
-check_name() {
+# A complete 32-bit value that is not a known "empty" one.
+valid_id() {
     case "$1" in
-        ""|*[!A-Za-z0-9_-]*) die "use a name with only letters, digits, - and _" ;;
+        0x00000000|0x00000001|0xFFFFFFFF) return 1 ;;
     esac
+    is_word "$1"
 }
 
-# Sets P_MODE, P_A and P_B from a saved profile.
-load_profile() {
-    check_name "$1"
-    [ -f "$STORE/$1.id" ] || die "no saved profile called $1"
-    read -r P_MODE P_A P_B < "$STORE/$1.id"
-    valid_id "$P_A" && valid_id "$P_B" || die "profile $1 is damaged"
+# Checks "A C B K1 K2 K3 K4 K5".
+valid_o3() {
+    [ $# -eq 8 ] && valid_id "$1" && valid_id "$2" && valid_id "$3" || return 1
+    shift 3
+    for w in "$@"; do is_word "$w" || return 1; done
+    [ "$*" != "0x00000000 0x00000000 0x00000000 0x00000000 0x00000000" ]
 }
 
-write_ids() {
-    valid_id "$1" && valid_id "$2" || die "refusing to write an invalid ID"
-    busybox devmem $ADDR_A 32 "$1"
-    busybox devmem $ADDR_B 32 "$2"
+peek_all() {
+    out=
+    for addr in "$@"; do out="$out $(peek $addr)"; done
+    echo $out
+}
+
+read_o3() { peek_all $ADDR_A $ADDR_C $ADDR_B $KEY1; }
+
+save_o3() {
+    now=$(read_o3)
+    valid_o3 $now || return 1
+    [ "$(peek_all $KEY1)" = "$(peek_all $KEY2)" ] || return 1
+    [ -f "$O3" ] && [ "$(cat "$O3")" = "$now" ] && return 0
+    mkdir -p "$STORE"
+    echo "$now" > "$O3.new" && mv "$O3.new" "$O3"
+}
+
+restore_o3() {
+    set -- $(cat "$O3")
+    valid_o3 "$@" || die "the saved O3 binding is damaged, nothing changed"
+    poke $ADDR_A "$1"
+    poke $ADDR_C "$2"
+    poke $ADDR_B "$3"
+    shift 3
+    for addr in $KEY1; do poke $addr "$1"; set -- "$@" "$1"; shift; done   # rotates, so KEY2 gets the same five
+    for addr in $KEY2; do poke $addr "$1"; shift; done
     modem_info.sh reboot
 }
 
@@ -49,18 +79,18 @@ cmd_boot() {
             [ "$(peek $ADDR_A)" = "0x00000001" ] || return 0
             own=$(peek $ADDR_OWN)
             valid_id "$own" || die "own ID not readable, nothing changed"
-            write_ids "$own" "$own"
+            poke $ADDR_A "$own"
+            poke $ADDR_B "$own"
+            modem_info.sh reboot
             say "Air Unit/Vista binding restored"
             ;;
         wm169_air_unit_gls)
-            # Experimental and off unless chosen with: bind-memory auto NAME
-            [ -f "$STORE/auto" ] || return 0
-            read -r name < "$STORE/auto"
-            load_profile "$name"
-            [ "$P_MODE" = "wm169_air_unit_gls" ] || die "profile $name is not an O3 profile"
-            [ "$(peek $ADDR_A)" = "$P_A" ] && [ "$(peek $ADDR_B)" = "$P_B" ] && return 0
-            write_ids "$P_A" "$P_B"
-            say "O3 profile $name restored (experimental)"
+            if [ "$(peek $ADDR_A)" != "0x00000001" ]; then
+                save_o3
+            elif [ -f "$O3" ]; then
+                restore_o3
+                say "O3 binding restored"
+            fi
             ;;
     esac
     return 0
@@ -71,65 +101,40 @@ cmd_status() {
     echo "own ID:    $(peek $ADDR_OWN)"
     echo "active ID: $(peek $ADDR_A)"
     echo "air ID:    $(peek $ADDR_B)"
-    if [ -f "$STORE/auto" ]; then
-        echo "O3 auto:   $(cat "$STORE/auto")"
+    if [ ! -f "$O3" ]; then
+        echo "saved O3:  no"
+    elif [ "$(mode)" = "wm169_air_unit_gls" ] && [ "$(cat "$O3")" = "$(read_o3)" ]; then
+        echo "saved O3:  yes, active now"
     else
-        echo "O3 auto:   off"
+        echo "saved O3:  yes"
     fi
 }
 
 cmd_save() {
-    check_name "$1"
-    a=$(peek $ADDR_A)
-    b=$(peek $ADDR_B)
-    valid_id "$a" && valid_id "$b" || die "no active binding to save, connect the air unit first"
-    # Without an O3 binding, both slots hold the goggles' own ID (seen on real goggles).
-    own=$(peek $ADDR_OWN)
-    if [ "$(mode)" = "wm169_air_unit_gls" ] && [ "$a" = "$own" ] && [ "$b" = "$own" ]; then
-        die "no O3 is bound, bind it first"
-    fi
-    mkdir -p "$STORE"
-    echo "$(mode) $a $b" > "$STORE/$1.id"
-    say "saved $1"
+    [ "$(mode)" = "wm169_air_unit_gls" ] || die "switch the goggles to O3 mode first"
+    save_o3 || die "no O3 binding to save, bind the O3 first"
+    say "O3 binding saved"
 }
 
-cmd_list() {
-    for f in "$STORE"/*.id; do
-        [ -f "$f" ] || continue
-        n=${f##*/}
-        echo "${n%.id}: $(cat "$f")"
-    done
-}
-
-cmd_use() {
-    load_profile "$1"
-    [ "$P_MODE" = "$(mode)" ] || die "$1 belongs to mode $P_MODE, switch the goggles first"
-    write_ids "$P_A" "$P_B"
-    say "$1 activated"
+cmd_restore() {
+    [ "$(mode)" = "wm169_air_unit_gls" ] || die "switch the goggles to O3 mode first"
+    [ -f "$O3" ] || die "no saved O3 binding"
+    restore_o3
+    say "O3 binding restored"
 }
 
 cmd_forget() {
-    check_name "$1"
-    rm -f "$STORE/$1.id"
-    if [ -f "$STORE/auto" ] && [ "$(cat "$STORE/auto")" = "$1" ]; then
-        rm -f "$STORE/auto"
-    fi
-    say "forgot $1"
+    rm -f "$O3"
+    say "forgot the O3 binding"
 }
 
-cmd_auto() {
-    if [ "$1" = "off" ]; then
-        rm -f "$STORE/auto"
-        say "O3 auto restore is off"
-        return 0
-    fi
-    load_profile "$1"
-    [ "$P_MODE" = "wm169_air_unit_gls" ] || die "$1 is not an O3 profile"
-    echo "$1" > "$STORE/auto"
-    say "O3 auto restore uses $1 (experimental, may give a black picture)"
+check_name() {
+    case "$1" in
+        ""|*[!A-Za-z0-9_-]*) die "use a name with only letters, digits, - and _" ;;
+    esac
 }
 
-# Read-only: records state so that before/after binding can be compared.
+# Read-only: records state so that two moments can be compared.
 cmd_snapshot() {
     check_name "$1"
     mkdir -p "$STORE"
@@ -143,9 +148,6 @@ cmd_snapshot() {
             i=$((i + 1))
         done
         getprop | busybox sort
-        for p in /dev/block/platform/soc/*/*/by-name/*nvram*; do
-            [ -e "$p" ] && busybox md5sum "$p"
-        done
         busybox find /data -xdev -type f -size -2048k -exec busybox md5sum {} \; | busybox sort -k 2
     } > "$out"
     say "snapshot written to $out"
@@ -158,12 +160,12 @@ cmd_diff() {
 }
 
 case "$1" in
-    boot|status|list) "cmd_$1" ;;
-    save|use|forget|auto|snapshot) "cmd_$1" "$2" ;;
+    boot|status|save|restore|forget) "cmd_$1" ;;
+    snapshot) cmd_snapshot "$2" ;;
     diff) cmd_diff "$2" "$3" ;;
     *)
-        echo "usage: bind-memory status | list | save NAME | use NAME | forget NAME"
-        echo "       bind-memory auto NAME|off      (O3, experimental)"
+        echo "usage: bind-memory status"
+        echo "       bind-memory save | restore | forget     (O3, normally automatic)"
         echo "       bind-memory snapshot NAME | diff NAME1 NAME2"
         exit 1
         ;;
