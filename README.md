@@ -1,19 +1,17 @@
 # bind-memory
 
-A wtfos package for rooted DJI FPV Goggles V2 that restores your binding after switching modes.
+A wtfos package for rooted DJI FPV Goggles V2 that keeps your bindings when you switch between
+O3 mode and Air Unit/Vista mode.
 
-> **Status: experimental, not yet tested on real goggles.** The script has only been run against
-> simulated goggles. It was written with help from an AI assistant (Claude). Use it at your own risk.
+> **Status: experimental, but working on one real pair of goggles.** Tested with one Vista and one O3:
+> O3 -> Vista -> O3 gave video both ways without pressing bind. Other firmware versions and air units
+> are untested. It was written with help from an AI assistant (Claude). Use it at your own risk.
 
 | Switching | Expected result |
 |---|---|
 | O3 -> Vista/Air Unit | Binding is restored automatically at boot |
+| Vista/Air Unit -> O3 | Binding is restored automatically at boot, once it has been saved |
 | Between several Vistas/Air Units | Should work without rebinding, they share the goggles' ID |
-| Vista/Air Unit -> O3 | **Still needs the bind button.** An experimental restore is included, off by default |
-
-The Vista/Air Unit restore uses the method from fpv.wtf's official `tweak-fix-bind-loss`
-(https://github.com/fpv-wtf/wtfos-tweaks). If that is all you need, use the official package.
-This one adds named profiles, the O3 experiment and a tool for comparing goggle state.
 
 ## Install
 
@@ -21,35 +19,36 @@ You need Goggles V2 that are rooted and have wtfos installed.
 
 1. Connect the goggles at https://fpv.wtf and open the CLI tab.
 2. Paste the entire contents of `install-paste.txt`. It checks the package before installing.
-   It also removes `tweak-fix-bind-loss`, because the two packages do the same job.
-3. Run `bind-memory status`.
+   It also removes `tweak-fix-bind-loss`, because this package does the same job for the Vista.
+3. In O3 mode, bind the O3 once and check that you have video.
+4. Power cycle the goggles in O3 mode, or run `bind-memory save`. That saves the O3 binding.
+5. Run `bind-memory status`. It should say `saved O3:  yes, active now`.
 
 Uninstall with `opkg remove bind-memory`. If the goggles do not boot normally, hold the bind button
 while powering on until you hear three short beeps. That skips wtfos for that boot.
 
-## O3 experiment
+## How the O3 restore works
 
-The wtfos developer already tried restoring the O3 pairing ID: the link came up, but the picture
-stayed black (https://github.com/fpv-wtf/wtfos-tweaks/issues/4). Some other state is missing.
+Restoring only the pairing IDs gives a link but a black picture
+(https://github.com/fpv-wtf/wtfos-tweaks/issues/4). On the goggles tested here, a mode switch also
+replaced a 20 byte value at `0x0B52A030`, with a second copy at `0x0B52A09C`. The O3 still had the old
+one. Writing it back together with the IDs and restarting the modem brought the video back.
+It behaves like an encryption key, but that is a guess.
 
-    bind-memory save o3-quad1      # while the O3 is connected and showing video
-    bind-memory use o3-quad1       # try to restore it
-    bind-memory auto o3-quad1      # restore it at every boot in O3 mode
-    bind-memory auto off
+At boot in O3 mode the script saves these values if a binding is active, and writes them back if the
+binding has been lost.
 
-With `auto` on, a new O3 binding is overwritten at the next boot until you save the profile again.
+    bind-memory status
+    bind-memory save       # save the O3 binding now
+    bind-memory restore    # write it back now
+    bind-memory forget     # delete the saved O3 binding
 
-## Help find the missing O3 state
+The saved values are in `/opt/etc/bind-memory/o3`. Do not post them publicly. The same goes for the
+output of `bind-memory snapshot NAME` and `bind-memory diff NAME1 NAME2`, which are for troubleshooting.
 
-Run this in O3 mode, after switching from a Vista:
+## Known issues
 
-    bind-memory snapshot before    # before binding
-    bind-memory snapshot after     # once video is back
-    bind-memory diff before after
-
-Snapshots contain pairing IDs and system properties. Read them through before posting them publicly.
-
-## Known issue
+The picture can take about a minute to appear after a mode switch.
 
 msp-osd may stop working after the automatic restore
 (https://github.com/fpv-wtf/wtfos-tweaks/issues/3). Power cycle the goggles if that happens.
@@ -60,4 +59,4 @@ msp-osd may stop working after the automatic restore
 
 ## License
 
-MIT, see `LICENSE`. The restore method comes from wtfos-tweaks, copyright fpv.wtf.
+MIT, see `LICENSE`. The Vista restore method comes from wtfos-tweaks, copyright fpv.wtf.
