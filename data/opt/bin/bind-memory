@@ -52,12 +52,12 @@ cmd_boot() {
             write_ids "$own" "$own"
             say "Air Unit/Vista binding restored"
             ;;
-        wm170_gls)
+        wm169_air_unit_gls)
             # Experimental and off unless chosen with: bind-memory auto NAME
             [ -f "$STORE/auto" ] || return 0
             read -r name < "$STORE/auto"
             load_profile "$name"
-            [ "$P_MODE" = "wm170_gls" ] || die "profile $name is not an O3 profile"
+            [ "$P_MODE" = "wm169_air_unit_gls" ] || die "profile $name is not an O3 profile"
             [ "$(peek $ADDR_A)" = "$P_A" ] && [ "$(peek $ADDR_B)" = "$P_B" ] && return 0
             write_ids "$P_A" "$P_B"
             say "O3 profile $name restored (experimental)"
@@ -67,7 +67,7 @@ cmd_boot() {
 }
 
 cmd_status() {
-    echo "mode:      $(mode)   (wm150_gls = Air Unit/Vista, wm170_gls = O3)"
+    echo "mode:      $(mode)   (wm150_gls = Air Unit/Vista, wm169_air_unit_gls = O3)"
     echo "own ID:    $(peek $ADDR_OWN)"
     echo "active ID: $(peek $ADDR_A)"
     echo "air ID:    $(peek $ADDR_B)"
@@ -83,6 +83,11 @@ cmd_save() {
     a=$(peek $ADDR_A)
     b=$(peek $ADDR_B)
     valid_id "$a" && valid_id "$b" || die "no active binding to save, connect the air unit first"
+    # Without an O3 binding, both slots hold the goggles' own ID (seen on real goggles).
+    own=$(peek $ADDR_OWN)
+    if [ "$(mode)" = "wm169_air_unit_gls" ] && [ "$a" = "$own" ] && [ "$b" = "$own" ]; then
+        die "no O3 is bound, bind it first"
+    fi
     mkdir -p "$STORE"
     echo "$(mode) $a $b" > "$STORE/$1.id"
     say "saved $1"
@@ -119,7 +124,7 @@ cmd_auto() {
         return 0
     fi
     load_profile "$1"
-    [ "$P_MODE" = "wm170_gls" ] || die "$1 is not an O3 profile"
+    [ "$P_MODE" = "wm169_air_unit_gls" ] || die "$1 is not an O3 profile"
     echo "$1" > "$STORE/auto"
     say "O3 auto restore uses $1 (experimental, may give a black picture)"
 }
@@ -138,6 +143,9 @@ cmd_snapshot() {
             i=$((i + 1))
         done
         getprop | busybox sort
+        for p in /dev/block/platform/soc/*/*/by-name/*nvram*; do
+            [ -e "$p" ] && busybox md5sum "$p"
+        done
         busybox find /data -xdev -type f -size -2048k -exec busybox md5sum {} \; | busybox sort -k 2
     } > "$out"
     say "snapshot written to $out"
